@@ -96,8 +96,8 @@ android {
         // Fire TV devices can be as low as Android 7.1 (API 25) or lower depending on model/OS.
         minSdk = 23
         targetSdk = 36
-        versionCode = 330
-        versionName = "2.6.2-rpc"
+        versionCode = 331
+        versionName = "2.6.3-rpc"
         buildConfigField("String", "GITHUB_OWNER", "\"asuraayz-sudo\"")
         buildConfigField("String", "GITHUB_REPO", "\"ArvioPlus\"")
         buildConfigField("Boolean", "FEATURE_PLUGINS_ENABLED", "false")
@@ -107,9 +107,8 @@ android {
         buildConfigField("String", "TELEGRAM_API_HASH", "\"${escapeBuildConfigString(localSecretValue("TELEGRAM_API_HASH"))}\"")
         // Public endpoint override for isolated preview testing; never a provider API key.
         buildConfigField("String", "SPORTS_METADATA_URL", "\"${escapeBuildConfigString(localSecretValue("SPORTS_METADATA_URL"))}\"")
-        // Emergency Supabase cost guard. Keep high-volume public metadata and
-        // idle realtime polling off Supabase unless explicitly re-enabled.
-        buildConfigField("Boolean", "ENABLE_TMDB_EDGE_PROXY", "false")
+        // This build has no direct TMDB key, so route metadata through the existing Netlify proxy.
+        buildConfigField("Boolean", "ENABLE_TMDB_EDGE_PROXY", "true")
         buildConfigField("Boolean", "ENABLE_TRAKT_EDGE_PROXY", "false")
         buildConfigField("Boolean", "ENABLE_REALTIME_CLOUD_SYNC", "true")
         buildConfigField("Boolean", "ENABLE_REALTIME_WATCH_SYNC", "false")

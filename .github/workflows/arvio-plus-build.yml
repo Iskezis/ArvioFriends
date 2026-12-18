@@ -95,11 +95,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v2.6.2-rpc"
+          TAG="v2.6.3-rpc"
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
-              --title "ArvioPlus 2.6.2-rpc" \
-              --notes "APK with Discord Rich Presence: poster, episode progress bar, episode state and activity name options." \
+              --title "ArvioPlus 2.6.3-rpc" \
+              --notes "APK with Discord Rich Presence and TMDB metadata through the proxy: posters, episodes and episode numbers." \
               --prerelease
           gh release upload "$TAG" dist/ArvioPlus-sideload-debug.apk -R "$GITHUB_REPOSITORY" --clobber
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
