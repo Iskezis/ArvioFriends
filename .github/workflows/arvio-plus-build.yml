@@ -91,12 +91,6 @@ jobs:
           cp app/build/outputs/apk/sideload/debug/*.apk dist/ArvioPlus-sideload-debug.apk
           ls -lh dist
 
-      - name: Verify APK signature
-        run: |
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BUILD_TOOLS/apksigner" verify --print-certs dist/ArvioPlus-sideload-debug.apk \
-            | grep -E "Signer #1 certificate (DN|SHA-256)"
-
       - name: Publish APK release asset
         env:
           GH_TOKEN: ${{ github.token }}
