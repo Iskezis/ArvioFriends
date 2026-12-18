@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -91,10 +91,21 @@ jobs:
           cp app/build/outputs/apk/sideload/debug/*.apk dist/ArvioPlus-sideload-debug.apk
           ls -lh dist
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: arvio-plus-sideload-debug-${{ github.run_number }}
-          path: dist/ArvioPlus-sideload-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+      - name: Verify APK signature
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BUILD_TOOLS/apksigner" verify --print-certs dist/ArvioPlus-sideload-debug.apk \
+            | grep -E "Signer #1 certificate (DN|SHA-256)"
+
+      - name: Publish APK release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v2.6.1-rpc"
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "ArvioPlus 2.6.1-rpc" \
+              --notes "APK with Discord Rich Presence: episode progress bar and activity name options." \
+              --prerelease
+          gh release upload "$TAG" dist/ArvioPlus-sideload-debug.apk -R "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
