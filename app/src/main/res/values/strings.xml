@@ -2052,14 +2052,14 @@
     <string name="discord_not_included_in_build">Not included in this build</string>
     <string name="discord_rpc_help_desc">Show your watch status on your Discord profile.</string>
     <string name="discord_activity_name_setting">Activity name</string>
-    <string name="discord_activity_name_setting_desc">Name shown at the top of your Discord Rich Presence</string>
-    <string name="discord_activity_name_default">ARVIO (default)</string>
+    <string name="discord_activity_name_setting_desc">Name shown after Watching in your Discord Rich Presence</string>
+    <string name="discord_activity_name_default">Watching Arvio (default)</string>
     <string name="discord_activity_name_media_short">Series/movie</string>
     <string name="discord_activity_name_media">Name of the series or movie (Assistindo &lt;name&gt;)</string>
     <string name="discord_activity_name_custom">Custom name…</string>
     <string name="discord_activity_name_custom_title">Custom activity name</string>
     <string name="discord_activity_name_custom_label">Name</string>
-    <string name="discord_activity_name_custom_placeholder">e.g. Assistindo no ArvioPlus</string>
+    <string name="discord_activity_name_custom_placeholder">e.g. ArvioPlus</string>
     <string name="live_sources_empty">No other sources found for this channel.</string>
     <string name="live_sources_failed">Could not load sources. Please try again.</string>
     <string name="settings_iptv_fallback_logos">Fallback channel logos</string>

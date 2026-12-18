@@ -2807,25 +2807,18 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
             } else 0f
             isPlaying = castManager.isRemotePlaying()
             // Update Discord RPC
-            val titleVal = latestUiState.title
-            val subtitleVal = if (args.mediaType == MediaType.TV) {
-                val epPart = if (args.seasonNumber != null && args.episodeNumber != null) "S${args.seasonNumber}E${args.episodeNumber}" else ""
-                val epTitle = latestUiState.episodeTitle
-                if (!epTitle.isNullOrBlank()) {
-                    if (epPart.isNotEmpty()) "$epPart - $epTitle" else epTitle
-                } else {
-                    epPart
-                }
-            } else {
-                ""
-            }
             com.arflix.tv.ui.screens.details.discord.DiscordRpcManager.updatePlayback(
-                title = titleVal ?: "ARVIO",
-                subtitle = subtitleVal,
+                title = latestUiState.title ?: "Arvio",
+                isSeries = latestUiState.mediaType == MediaType.TV,
+                episodeNumber = latestUiState.episodeNumber ?: args.episodeNumber,
                 isPlaying = isPlaying,
                 progressMs = currentPosition,
                 durationMs = duration,
-                largeImage = latestUiState.posterUrl ?: latestUiState.logoUrl ?: ""
+                largeImage = com.arflix.tv.ui.screens.details.discord.discordAssetUrl(
+                    latestUiState.posterUrl
+                        ?: latestUiState.backdropUrl
+                        ?: latestUiState.logoUrl
+                )
             )
             delay(500)
         }
@@ -3632,25 +3625,18 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
             isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING && exoPlayer.playWhenReady
 
             // Update Discord RPC
-            val titleVal = latestUiState.title
-            val subtitleVal = if (args.mediaType == MediaType.TV) {
-                val epPart = if (args.seasonNumber != null && args.episodeNumber != null) "S${args.seasonNumber}E${args.episodeNumber}" else ""
-                val epTitle = latestUiState.episodeTitle
-                if (!epTitle.isNullOrBlank()) {
-                    if (epPart.isNotEmpty()) "$epPart - $epTitle" else epTitle
-                } else {
-                    epPart
-                }
-            } else {
-                ""
-            }
             com.arflix.tv.ui.screens.details.discord.DiscordRpcManager.updatePlayback(
-                title = titleVal ?: "ARVIO",
-                subtitle = subtitleVal,
+                title = latestUiState.title ?: "Arvio",
+                isSeries = latestUiState.mediaType == MediaType.TV,
+                episodeNumber = latestUiState.episodeNumber ?: args.episodeNumber,
                 isPlaying = isPlaying,
                 progressMs = currentPosition,
                 durationMs = duration,
-                largeImage = latestUiState.posterUrl ?: latestUiState.logoUrl ?: ""
+                largeImage = com.arflix.tv.ui.screens.details.discord.discordAssetUrl(
+                    latestUiState.posterUrl
+                        ?: latestUiState.backdropUrl
+                        ?: latestUiState.logoUrl
+                )
             )
             val loopNowMs = System.currentTimeMillis()
             val readyAndPlaying = exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying

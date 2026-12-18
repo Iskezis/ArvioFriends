@@ -96,8 +96,8 @@ android {
         // Fire TV devices can be as low as Android 7.1 (API 25) or lower depending on model/OS.
         minSdk = 23
         targetSdk = 36
-        versionCode = 329
-        versionName = "2.6.1-rpc"
+        versionCode = 330
+        versionName = "2.6.2-rpc"
         buildConfigField("String", "GITHUB_OWNER", "\"asuraayz-sudo\"")
         buildConfigField("String", "GITHUB_REPO", "\"ArvioPlus\"")
         buildConfigField("Boolean", "FEATURE_PLUGINS_ENABLED", "false")

@@ -1542,14 +1542,14 @@
     <!-- Discord Rich Presence -->
     <string name="discord_connect_title">Conectar Discord</string>
     <string name="discord_activity_name_setting">Nome da atividade</string>
-    <string name="discord_activity_name_setting_desc">Nome exibido no topo do seu Discord Rich Presence</string>
-    <string name="discord_activity_name_default">ARVIO (padrão)</string>
+    <string name="discord_activity_name_setting_desc">Nome exibido depois de \'Assistindo\' no seu Discord Rich Presence</string>
+    <string name="discord_activity_name_default">Assistindo Arvio (padrão)</string>
     <string name="discord_activity_name_media_short">Série/filme</string>
     <string name="discord_activity_name_media">Nome da série ou filme (Assistindo &lt;nome&gt;)</string>
     <string name="discord_activity_name_custom">Nome personalizado…</string>
     <string name="discord_activity_name_custom_title">Nome personalizado da atividade</string>
     <string name="discord_activity_name_custom_label">Nome</string>
-    <string name="discord_activity_name_custom_placeholder">Ex.: Assistindo no ArvioPlus</string>
+    <string name="discord_activity_name_custom_placeholder">Ex.: ArvioPlus</string>
     <string name="discord_rpc_subtitle">Integração Rich Presence</string>
     <string name="discord_qr_explanation">Escaneie este código QR com a câmera do celular para autorizar o Discord Rich Presence no seu perfil.</string>
     <string name="discord_connecting">Conectando...</string>

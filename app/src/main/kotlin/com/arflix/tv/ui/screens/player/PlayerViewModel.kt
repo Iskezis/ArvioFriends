@@ -1116,6 +1116,10 @@ class PlayerViewModel @Inject constructor(
         aiSourceSubtitle = null
         val cachedItem = mediaRepository.getCachedItem(mediaType, mediaId)
         val cachedLogoUrl = mediaRepository.peekCachedLogoUrl(mediaType, mediaId)
+        val cachedPosterUrl = cachedItem?.image?.takeIf { it.isNotBlank() }
+        val cachedBackdropUrl = cachedItem?.backdrop?.takeIf { it.isNotBlank() } ?: cachedPosterUrl
+        currentPoster = cachedPosterUrl
+        currentBackdrop = cachedBackdropUrl
         val cachedSeasonEpisodes = if (mediaType == MediaType.TV && seasonNumber != null) {
             mediaRepository.peekCachedSeasonEpisodes(mediaId, seasonNumber).orEmpty()
         } else {
@@ -1138,6 +1142,8 @@ class PlayerViewModel @Inject constructor(
             isAiAvailable = false,
             aiTargetLanguageName = "",
             logoUrl = cachedLogoUrl,
+            posterUrl = cachedPosterUrl,
+            backdropUrl = cachedBackdropUrl,
             mediaType = mediaType,
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
@@ -1260,8 +1266,8 @@ class PlayerViewModel @Inject constructor(
                 sourceSearchActive = true,
                 streamLoadPhase = if (providedStreamUrl.isNullOrBlank()) null else PlayerMessage.Res(R.string.player_phase_preparing_stream),
                 title = cachedItem?.title ?: currentItemTitle,
-                backdropUrl = cachedItem?.backdrop?.takeIf { it.isNotBlank() }
-                    ?: cachedItem?.image?.takeIf { it.isNotBlank() },
+                posterUrl = cachedPosterUrl,
+                backdropUrl = cachedBackdropUrl,
                 logoUrl = cachedLogoUrl,
                 addonOrderedIds = orderedAddonIds,
                 preferredAudioLanguage = preferredAudioLanguage,
@@ -2354,15 +2360,15 @@ class PlayerViewModel @Inject constructor(
 
             // Store info for watch history
             currentTitle = title
-            currentPoster = posterUrl
-            currentBackdrop = backdropUrl
+            if (!posterUrl.isNullOrBlank()) currentPoster = posterUrl
+            if (!backdropUrl.isNullOrBlank()) currentBackdrop = backdropUrl
 
             // Update UI with metadata
             _uiState.value = _uiState.value.copy(
                 title = title,
-                backdropUrl = backdropUrl,
+                backdropUrl = currentBackdrop ?: currentPoster,
                 logoUrl = logoUrl ?: _uiState.value.logoUrl,
-                posterUrl = posterUrl,
+                posterUrl = currentPoster,
                 mediaType = mediaType,
                 seasonNumber = currentSeason,
                 episodeNumber = currentEpisode,

@@ -66,7 +66,7 @@ enum class DiscordActivityNameMode(val storageValue: String) {
     }
 }
 
-internal const val DISCORD_ACTIVITY_NAME_MEDIA_PREFIX = "Assistindo "
+internal const val DISCORD_APP_NAME = "Arvio"
 internal const val DISCORD_ACTIVITY_NAME_MAX_LENGTH = 128
 
 internal data class DiscordPresenceContent(
@@ -75,25 +75,68 @@ internal data class DiscordPresenceContent(
     val state: String?
 )
 
+internal fun discordAssetUrl(raw: String?): String {
+    val url = raw?.trim().orEmpty()
+    if (url.isEmpty()) return ""
+    return url
+        .replace("http://image.tmdb.org/", "https://image.tmdb.org/")
+        .replace("https://image.tmdb.org/t/p/w780/", "https://image.tmdb.org/t/p/w500/")
+        .replace("https://image.tmdb.org/t/p/w1280/", "https://image.tmdb.org/t/p/w780/")
+        .replace("https://image.tmdb.org/t/p/original/", "https://image.tmdb.org/t/p/w780/")
+}
+
+internal fun discordProgressState(progressMs: Long, durationMs: Long): String? {
+    if (durationMs <= 0L) return null
+    val fraction = progressMs.coerceIn(0L, durationMs).toDouble() / durationMs.toDouble()
+    return when {
+        fraction < 1.0 / 3.0 -> "No início..."
+        fraction < 2.0 / 3.0 -> "Na metade..."
+        else -> "Quase terminando..."
+    }
+}
+
+internal fun discordCustomActivityName(raw: String): String {
+    val trimmed = raw.trim().take(DISCORD_ACTIVITY_NAME_MAX_LENGTH).trim()
+    val withoutVerb = when {
+        trimmed.equals("Assistindo", ignoreCase = true) -> ""
+        trimmed.startsWith("Assistindo ", ignoreCase = true) ->
+            trimmed.substring("Assistindo ".length).trim()
+        else -> trimmed
+    }
+    return withoutVerb.take(DISCORD_ACTIVITY_NAME_MAX_LENGTH).ifBlank { DISCORD_APP_NAME }
+}
+
 internal fun discordPresenceContent(
     mode: DiscordActivityNameMode,
     customName: String,
     title: String,
-    episodeLabel: String
+    isSeries: Boolean,
+    episodeNumber: Int?,
+    progressMs: Long,
+    durationMs: Long
 ): DiscordPresenceContent {
-    val mediaTitle = title.trim().ifBlank { "ARVIO" }
-    val episode = episodeLabel.trim().takeIf { it.isNotBlank() }
+    val mediaTitle = title.trim().ifBlank { DISCORD_APP_NAME }.take(DISCORD_ACTIVITY_NAME_MAX_LENGTH)
+    val episodeLabel = if (isSeries) {
+        if (episodeNumber != null) "Episódio $episodeNumber" else "Episódio"
+    } else {
+        null
+    }
+    val progressState = discordProgressState(progressMs, durationMs)
     return when (mode) {
-        DiscordActivityNameMode.DEFAULT -> DiscordPresenceContent(null, mediaTitle, episode)
+        DiscordActivityNameMode.DEFAULT -> DiscordPresenceContent(
+            activityName = DISCORD_APP_NAME,
+            details = mediaTitle,
+            state = episodeLabel ?: progressState
+        )
         DiscordActivityNameMode.MEDIA -> DiscordPresenceContent(
-            activityName = DISCORD_ACTIVITY_NAME_MEDIA_PREFIX + mediaTitle,
-            details = episode,
-            state = null
+            activityName = mediaTitle,
+            details = episodeLabel ?: "Filme",
+            state = progressState
         )
         DiscordActivityNameMode.CUSTOM -> DiscordPresenceContent(
-            activityName = customName.trim().take(DISCORD_ACTIVITY_NAME_MAX_LENGTH).ifBlank { "ARVIO" },
+            activityName = discordCustomActivityName(customName),
             details = mediaTitle,
-            state = episode
+            state = episodeLabel ?: progressState
         )
     }
 }
@@ -591,7 +634,8 @@ object DiscordRpcManager {
 
     fun updatePlayback(
         title: String,
-        subtitle: String,
+        isSeries: Boolean,
+        episodeNumber: Int?,
         isPlaying: Boolean,
         progressMs: Long,
         durationMs: Long,
@@ -625,7 +669,10 @@ object DiscordRpcManager {
                 mode = _activityNameMode.value,
                 customName = _activityNameCustom.value,
                 title = title,
-                episodeLabel = subtitle
+                isSeries = isSeries,
+                episodeNumber = episodeNumber,
+                progressMs = progressMs,
+                durationMs = durationMs
             )
             val presenceKey = listOf(
                 content.activityName.orEmpty(),
