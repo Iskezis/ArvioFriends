@@ -96,8 +96,8 @@ android {
         // Fire TV devices can be as low as Android 7.1 (API 25) or lower depending on model/OS.
         minSdk = 23
         targetSdk = 36
-        versionCode = 328
-        versionName = "2.6.1"
+        versionCode = 329
+        versionName = "2.6.1-rpc"
         buildConfigField("String", "GITHUB_OWNER", "\"asuraayz-sudo\"")
         buildConfigField("String", "GITHUB_REPO", "\"ArvioPlus\"")
         buildConfigField("Boolean", "FEATURE_PLUGINS_ENABLED", "false")
@@ -195,6 +195,18 @@ android {
     //   keyAlias=your_key_alias
     //   keyPassword=your_key_password
     signingConfigs {
+        getByName("debug") {
+            val keystorePropertiesFile = rootProject.file("keystore.properties")
+            if (keystorePropertiesFile.exists()) {
+                val keystoreProperties = Properties()
+                keystoreProperties.load(keystorePropertiesFile.inputStream())
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeType = keystoreProperties["storeType"] as? String ?: "PKCS12"
+            }
+        }
         create("release") {
             val keystorePropertiesFile = rootProject.file("keystore.properties")
             if (keystorePropertiesFile.exists()) {
