@@ -2,8 +2,6 @@ package com.arflix.tv.ui.screens.social
 
 import android.content.Context
 import android.util.Log
-import com.arflix.tv.data.model.MediaType
-import com.arflix.tv.util.Constants
 import com.google.gson.Gson
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -24,15 +22,20 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * A watch-party room transported over a public Supabase Realtime broadcast channel.
- * The host owns the room snapshot; guests only mirror it. No database table is needed.
+ * A watch-party room ("Jam") transported over MQTT on the public HiveMQ broker.
+ * The host owns the room snapshot and publishes it as a retained message, so a guest gets
+ * the current state the moment they subscribe. Events (join, roles, queue edits, sync)
+ * travel on a second topic. MQTT over WebSocket needs no account or database.
  */
 @Singleton
 class WatchPartySession @Inject constructor(
@@ -40,11 +43,17 @@ class WatchPartySession @Inject constructor(
 ) {
     companion object {
         private const val TAG = "WatchParty"
-        private const val HEARTBEAT_MS = 25_000L
-        private const val RECONNECT_DELAY_MS = 3_000L
+        private const val BROKER_URL = "wss://broker.hivemq.com:8884/mqtt"
+        private const val PING_INTERVAL_MS = 25_000L
+        private const val RECONNECT_DELAY_MS = 2_500L
+        private const val JOIN_TIMEOUT_MS = 9_000L
+        private const val HOST_HEARTBEAT_MS = 15_000L
+        private const val TOPIC_PREFIX = "arvio/party"
         private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
         /** True while a party player is the source of truth; disables the app's own auto-next. */
         @Volatile var partyPlaybackActive: Boolean = false
+
         fun isValidCode(code: String): Boolean =
             code.length == 6 && code.all { it in 'A'..'Z' || it in '0'..'9' }
     }
@@ -72,16 +81,23 @@ class WatchPartySession @Inject constructor(
     private var displayName: String = "Convidado"
     private var isHost = false
     private var code: String = ""
-    private var topic: String = ""
+    private var stateTopic: String = ""
+    private var eventsTopic: String = ""
     private var socket: WebSocket? = null
+    private var mqttConnected = false
     private var joined = false
-    private var manualClose = false
     private var connecting = false
+    private var manualClose = false
+    private var transportFailures = 0
     private var heartbeatJob: Job? = null
+    private var mqttPingJob: Job? = null
     private var reconnectJob: Job? = null
-    private var refCounter = 0
+    private var joinTimeoutJob: Job? = null
+    private var packetId = 1
     private var nonceCounter = 0L
     private var lastRequestedKey: String? = null
+    private val incomingBuffer = ByteArrayOutputStream()
+    private val bufferLock = Any()
 
     val isHostNow: Boolean get() = isHost
     val myId: String get() = memberId
@@ -104,7 +120,7 @@ class WatchPartySession @Inject constructor(
         displayName = name.ifBlank { "Convidado" }
         isHost = true
         code = generateCode()
-        topic = "realtime:arvio_party_$code"
+        configureTopics(code)
         val now = System.currentTimeMillis()
         _room.value = PartyRoomState(
             code = code,
@@ -129,132 +145,121 @@ class WatchPartySession @Inject constructor(
         displayName = name.ifBlank { "Convidado" }
         isHost = false
         code = normalized
-        topic = "realtime:arvio_party_$code"
+        configureTopics(code)
         connect()
         return true
     }
 
     fun leaveRoom() {
         val current = _room.value
-        if (current != null && _connection.value == PartyConnection.CONNECTED) {
+        if (mqttConnected) {
             if (isHost) {
-                broadcast("ended", JSONObject())
-            } else {
-                broadcast("leave", JSONObject().put("memberId", memberId))
+                sendEvent("ended", JSONObject())
+                publishStateRaw(ByteArray(0), retain = true)
+            } else if (current != null) {
+                sendEvent("leave", JSONObject().put("memberId", memberId))
             }
         }
         manualClose = true
         closeSocket()
-        _room.value = null
+        clearLocalRoomState()
         _connection.value = PartyConnection.IDLE
-        _playbackRequest.value = null
-        lastRequestedKey = null
-        partyPlaybackActive = false
-        isHost = false
-        code = ""
-        topic = ""
     }
 
     fun clearError() {
         _error.value = null
     }
 
+    private fun configureTopics(roomCode: String) {
+        stateTopic = "$TOPIC_PREFIX/$roomCode/state"
+        eventsTopic = "$TOPIC_PREFIX/$roomCode/events"
+    }
+
     private fun resetState() {
         manualClose = true
         closeSocket()
+        clearLocalRoomState()
         _error.value = null
-        _room.value = null
-        _playbackRequest.value = null
         _connection.value = PartyConnection.IDLE
-        lastRequestedKey = null
+        transportFailures = 0
         isHost = false
         joined = false
         connecting = false
+    }
+
+    private fun clearLocalRoomState() {
+        _room.value = null
+        _playbackRequest.value = null
+        lastRequestedKey = null
+        partyPlaybackActive = false
+        code = ""
+        stateTopic = ""
+        eventsTopic = ""
+        transportFailures = 0
     }
 
     private fun generateCode(): String = buildString {
         repeat(6) { append(ALPHABET.random()) }
     }
 
-    // ---- Realtime -------------------------------------------------------------------------
+    // ---- MQTT over WebSocket transport ----------------------------------------------------
 
     private fun connect() {
         if (connecting) return
         manualClose = false
         connecting = true
+        mqttConnected = false
         joined = false
-        _connection.value = if (_room.value == null) PartyConnection.CONNECTING else PartyConnection.CONNECTING
-        val base = Constants.SUPABASE_URL.replace("https://", "wss://").replace("http://", "ws://")
-        val url = "$base/realtime/v1/websocket?apikey=${Constants.SUPABASE_ANON_KEY}&vsn=1.0.0"
-        val request = Request.Builder().url(url).build()
+        _connection.value = PartyConnection.CONNECTING
+        val request = Request.Builder()
+            .url(BROKER_URL)
+            .header("Sec-WebSocket-Protocol", "mqtt")
+            .build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                scope.launch {
-                    joinChannel(webSocket)
-                    if (isHost) broadcastState()
-                }
+                scope.launch { sendMqttConnect(webSocket) }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                scope.launch { onMqttBytes(bytes.toByteArray()) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                scope.launch { handleMessage(text) }
+                // MQTT runs on binary WebSocket frames.
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.w(TAG, "WebSocket failure: ${t.message}")
-                scope.launch { onSocketClosed() }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                runCatching { webSocket.close(1000, null) }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 scope.launch { onSocketClosed() }
             }
-        })
-    }
 
-    private fun joinChannel(ws: WebSocket) {
-        val payload = JSONObject().apply {
-            put("config", JSONObject().apply {
-                put("broadcast", JSONObject().put("self", false))
-                put("presence", JSONObject().put("key", memberId))
-            })
-            put("access_token", Constants.SUPABASE_ANON_KEY)
-        }
-        val msg = JSONObject().apply {
-            put("topic", topic)
-            put("event", "phx_join")
-            put("payload", payload)
-            put("ref", nextRef())
-        }
-        ws.send(msg.toString())
-        startHeartbeat(ws)
-    }
-
-    private fun startHeartbeat(ws: WebSocket) {
-        heartbeatJob?.cancel()
-        heartbeatJob = scope.launch {
-            while (isActive) {
-                delay(HEARTBEAT_MS)
-                runCatching {
-                    ws.send(JSONObject().apply {
-                        put("topic", "phoenix")
-                        put("event", "heartbeat")
-                        put("payload", JSONObject())
-                        put("ref", nextRef())
-                    }.toString())
-                }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w(TAG, "Broker connection failed: ${t.message}")
+                scope.launch { onSocketClosed() }
             }
-        }
+        })
     }
 
     private fun onSocketClosed() {
         if (manualClose) return
         connecting = false
+        mqttConnected = false
         joined = false
         heartbeatJob?.cancel()
-        if (_room.value == null && !isHost) {
-            if (_connection.value == PartyConnection.CONNECTING) {
-                _error.value = "Não foi possível conectar à sala."
-                _connection.value = PartyConnection.ERROR
-            }
+        mqttPingJob?.cancel()
+        joinTimeoutJob?.cancel()
+        if (code.isBlank()) {
+            _connection.value = PartyConnection.IDLE
+            return
+        }
+        transportFailures++
+        if (!isHost && _room.value == null && transportFailures >= 4) {
+            _error.value = "Sem conexão com o servidor da sala. Verifique a internet e tente de novo."
+            _connection.value = PartyConnection.ERROR
+            manualClose = true
             return
         }
         _connection.value = PartyConnection.RECONNECTING
@@ -266,97 +271,229 @@ class WatchPartySession @Inject constructor(
     }
 
     private fun closeSocket() {
-        heartbeatJob?.cancel()
-        heartbeatJob = null
-        reconnectJob?.cancel()
-        reconnectJob = null
-        runCatching { socket?.close(1000, "bye") }
-        runCatching { socket?.cancel() }
-        socket = null
+        heartbeatJob?.cancel(); heartbeatJob = null
+        mqttPingJob?.cancel(); mqttPingJob = null
+        reconnectJob?.cancel(); reconnectJob = null
+        joinTimeoutJob?.cancel(); joinTimeoutJob = null
+        mqttConnected = false
         joined = false
         connecting = false
-    }
-
-    private fun nextRef(): String = (++refCounter).toString()
-
-    private fun broadcast(event: String, data: JSONObject) {
-        if (!joined) return
-        val msg = JSONObject().apply {
-            put("topic", topic)
-            put("event", "broadcast")
-            put("payload", JSONObject().apply {
-                put("type", "broadcast")
-                put("event", event)
-                put("payload", data)
-            })
-            put("ref", nextRef())
+        val ws = socket
+        socket = null
+        if (ws != null) {
+            runCatching { ws.send(byteArrayOf(0xE0.toByte(), 0x00).toByteString()) }
+            runCatching { ws.close(1000, "bye") }
+            runCatching { ws.cancel() }
         }
-        runCatching { socket?.send(msg.toString()) }.onFailure { Log.w(TAG, "send failed: ${it.message}") }
+        synchronized(bufferLock) { incomingBuffer.reset() }
     }
 
-    private fun broadcastState() {
+    private fun sendMqttConnect(ws: WebSocket) {
+        val flags = 0x02 // clean session
+        val body = ByteArrayOutputStream().apply {
+            write(mqttString("MQTT"))
+            write(4) // MQTT 3.1.1
+            write(flags)
+            write(0); write(60) // keepalive 60s
+            write(mqttString("arvio_" + memberId.replace("-", "").take(20)))
+        }.toByteArray()
+        ws.send(mqttPacket(0x10, body).toByteString())
+    }
+
+    private fun sendMqttSubscribe(ws: WebSocket) {
+        val topics = if (isHost) listOf(eventsTopic) else listOf(stateTopic, eventsTopic)
+        val id = packetId++
+        val body = ByteArrayOutputStream().apply {
+            write((id shr 8) and 0xFF)
+            write(id and 0xFF)
+            topics.forEach { topic ->
+                write(mqttString(topic))
+                write(0) // subscriber requested QoS 0
+            }
+        }.toByteArray()
+        ws.send(mqttPacket(0x82, body).toByteString())
+        startMqttPing(ws)
+    }
+
+    private fun startMqttPing(ws: WebSocket) {
+        mqttPingJob?.cancel()
+        mqttPingJob = scope.launch {
+            while (isActive) {
+                delay(PING_INTERVAL_MS)
+                runCatching { ws.send(byteArrayOf(0xC0.toByte(), 0).toByteString()) }
+            }
+        }
+    }
+
+    private fun startHostHeartbeat() {
+        heartbeatJob?.cancel()
+        if (!isHost) return
+        heartbeatJob = scope.launch {
+            while (isActive) {
+                delay(HOST_HEARTBEAT_MS)
+                val current = _room.value ?: continue
+                _room.value = current.copy(updatedAt = System.currentTimeMillis())
+                publishRoomState()
+            }
+        }
+    }
+
+    private suspend fun onMqttBytes(bytes: ByteArray) {
+        synchronized(bufferLock) {
+            incomingBuffer.write(bytes)
+            val all = incomingBuffer.toByteArray()
+            var offset = 0
+            while (offset < all.size) {
+                val header = all[offset].toInt() and 0xFF
+                var multiplier = 1
+                var length = 0
+                var idx = offset + 1
+                var complete = true
+                while (true) {
+                    if (idx >= all.size) { complete = false; break }
+                    val b = all[idx++].toInt() and 0xFF
+                    length += (b and 0x7F) * multiplier
+                    if (b and 0x80 == 0) break
+                    multiplier *= 128
+                    if (multiplier > 128 * 128 * 128) { complete = false; break }
+                }
+                if (!complete) break
+                if (idx + length > all.size) break
+                handleMqttPacket(header, all.copyOfRange(idx, idx + length))
+                offset = idx + length
+            }
+            incomingBuffer.reset()
+            if (offset < all.size) incomingBuffer.write(all, offset, all.size - offset)
+        }
+    }
+
+    private fun handleMqttPacket(header: Int, body: ByteArray) {
+        when (header and 0xF0) {
+            0x20 -> { // CONNACK
+                val ok = body.size >= 2 && (body[1].toInt() and 0xFF) == 0
+                val ws = socket
+                if (!ok || ws == null) {
+                    _error.value = "O servidor recusou a conexão."
+                    _connection.value = PartyConnection.ERROR
+                    manualClose = true
+                    closeSocket()
+                    return
+                }
+                mqttConnected = true
+                sendMqttSubscribe(ws)
+            }
+            0x30 -> handleIncomingPublish(header, body)
+            0x90 -> { // SUBACK
+                joined = true
+                connecting = false
+                transportFailures = 0
+                _connection.value = PartyConnection.CONNECTED
+                if (isHost) {
+                    publishRoomState()
+                    startHostHeartbeat()
+                } else {
+                    sendHello()
+                    startJoinTimeout()
+                }
+            }
+            0xD0 -> Unit // PINGRESP
+        }
+    }
+
+    private fun handleIncomingPublish(header: Int, body: ByteArray) {
+        if (body.size < 2) return
+        val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
+        if (2 + topicLen > body.size) return
+        val topic = String(body, 2, topicLen, Charsets.UTF_8)
+        var pos = 2 + topicLen
+        val qos = (header shr 1) and 0x03
+        if (qos > 0) {
+            if (pos + 2 > body.size) return
+            pos += 2 // packet identifier (we subscribe QoS 0, but accept it anyway)
+        }
+        val payload = body.copyOfRange(pos, body.size)
+        when (topic) {
+            stateTopic -> handleIncomingState(payload)
+            eventsTopic -> handleIncomingEvent(payload)
+        }
+    }
+
+    private fun publish(topic: String, payload: ByteArray, retain: Boolean) {
+        val ws = socket ?: return
+        if (topic.isBlank()) return
+        val body = ByteArrayOutputStream().apply {
+            write(mqttString(topic))
+            write(payload)
+        }.toByteArray()
+        val first = if (retain) 0x31 else 0x30
+        runCatching { ws.send(mqttPacket(first, body).toByteString()) }
+            .onFailure { Log.w(TAG, "publish failed: ${it.message}") }
+    }
+
+    private fun publishRoomState() {
         val current = _room.value ?: return
-        broadcast("state", JSONObject().put("room", gson.toJson(current)))
+        if (!isHost) return
+        publish(stateTopic, gson.toJson(current).toByteArray(Charsets.UTF_8), retain = true)
     }
 
-    private suspend fun handleMessage(text: String) {
-        try {
-            val msg = JSONObject(text)
-            val event = msg.optString("event")
-            val msgTopic = msg.optString("topic")
-            if (msgTopic != topic && event != "phx_error" && event != "phx_close") return
-            when (event) {
-                "phx_reply" -> {
-                    val status = msg.optJSONObject("payload")?.optString("status")
-                    if (status == "ok" && !joined) {
-                        joined = true
-                        connecting = false
-                        _connection.value = PartyConnection.CONNECTED
-                        if (isHost) {
-                            broadcastState()
-                        } else {
-                            sendHello()
-                        }
-                    }
-                }
-                "phx_error", "phx_close" -> onSocketClosed()
-                "broadcast" -> {
-                    val payload = msg.optJSONObject("payload") ?: return
-                    val customEvent = payload.optString("event")
-                    val data = when (val raw = payload.opt("payload")) {
-                        is JSONObject -> raw
-                        is String -> runCatching { JSONObject(raw) }.getOrNull()
-                        else -> null
-                    } ?: JSONObject()
-                    handlePartyEvent(customEvent, data)
-                }
+    private fun publishStateRaw(payload: ByteArray, retain: Boolean) {
+        if (stateTopic.isBlank()) return
+        publish(stateTopic, payload, retain)
+    }
+
+    private fun sendEvent(event: String, data: JSONObject) {
+        val envelope = JSONObject().apply {
+            put("event", event)
+            put("data", data)
+            put("from", memberId)
+        }
+        publish(eventsTopic, envelope.toString().toByteArray(Charsets.UTF_8), retain = false)
+    }
+
+    private fun handleIncomingState(payload: ByteArray) {
+        if (isHost) return
+        if (payload.isEmpty()) {
+            if (_room.value != null) finishHostEnded("O anfitrião encerrou a sala.")
+            return
+        }
+        val parsed = runCatching {
+            gson.fromJson(String(payload, Charsets.UTF_8), PartyRoomState::class.java)
+        }.getOrNull() ?: return
+        if (parsed.code != code) return
+        val isMember = parsed.members.any { it.id == memberId }
+        val wasMember = _room.value?.members?.any { it.id == memberId } == true
+        if (!isMember) {
+            if (wasMember) {
+                finishHostEnded("Você saiu da sala.")
             }
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            Log.w(TAG, "Bad realtime message: ${e.message}")
+            // Otherwise this may be the host's retained state from before accepting our hello.
+            return
         }
+        joinTimeoutJob?.cancel()
+        val normalized = if (parsed.status == PartyStatus.PLAYING || parsed.status == PartyStatus.PAUSED) {
+            parsed.copy(positionUpdatedAt = System.currentTimeMillis())
+        } else parsed
+        _room.value = normalized
+        _error.value = null
+        partyPlaybackActive = normalized.status == PartyStatus.PLAYING || normalized.status == PartyStatus.PAUSED
+        maybeRequestPlayback(normalized, force = false)
     }
 
-    private fun sendHello() {
-        val hello = JSONObject().apply {
-            put("id", memberId)
-            put("name", displayName)
-        }
-        scope.launch {
-            var attempts = 0
-            while (attempts < 6 && joined && !isHost && _room.value == null && isActive) {
-                broadcast("hello", hello)
-                attempts++
-                delay(1_500L)
-            }
-        }
-    }
-
-    private fun handlePartyEvent(event: String, data: JSONObject) {
+    private fun handleIncomingEvent(payload: ByteArray) {
+        val envelope = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
+        val from = envelope.optString("from")
+        if (from == memberId) return
+        val event = envelope.optString("event")
+        val data = envelope.optJSONObject("data") ?: JSONObject()
         if (isHost) handleHostEvent(event, data) else handleGuestEvent(event, data)
     }
 
-    // ---- Host side ------------------------------------------------------------------------
+    private fun rejectJoin(memberIdToReject: String, reason: String) {
+        sendEvent("rejected", JSONObject().apply {
+            put("to", memberIdToReject)
+            put("reason", reason)
+        })
+    }
 
     private fun handleHostEvent(event: String, data: JSONObject) {
         val current = _room.value ?: return
@@ -364,32 +501,33 @@ class WatchPartySession @Inject constructor(
             "hello", "join" -> hostAcceptMember(current, data)
             "leave" -> {
                 val id = data.optString("memberId")
-                val updated = current.copy(members = current.members.filterNot { it.id == id })
+                val updated = current.copy(members = current.members.filterNot { it.id == id }, updatedAt = System.currentTimeMillis())
                 _room.value = updated
-                broadcastState()
+                publishRoomState()
             }
             "request_state" -> {
-                broadcastState()
+                publishRoomState()
                 if (updatedPlaying(current)) broadcastPlay(current)
             }
             "add_item" -> {
                 val sender = memberOf(current, data.optString("memberId"))
                 if (!canEditQueue(current, sender)) return
+                if (current.kind == PartyKind.SOLO && current.queue.isNotEmpty()) return
                 val item = parseItem(data.optJSONObject("item") ?: return) ?: return
                 val updated = current.copy(
                     queue = current.queue + item.copy(addedBy = sender?.name.orEmpty()),
-                    updatedAt = now(),
+                    updatedAt = System.currentTimeMillis(),
                 )
                 _room.value = updated
-                broadcastState()
+                publishRoomState()
             }
             "remove_item" -> {
                 val sender = memberOf(current, data.optString("memberId"))
                 if (!canEditQueue(current, sender) || current.status != PartyStatus.LOBBY) return
                 val key = data.optString("key")
-                val updated = current.copy(queue = current.queue.filterNot { it.key == key }, updatedAt = now())
+                val updated = current.copy(queue = current.queue.filterNot { it.key == key }, updatedAt = System.currentTimeMillis())
                 _room.value = updated
-                broadcastState()
+                publishRoomState()
             }
             "set_role" -> {
                 if (current.status != PartyStatus.LOBBY) return
@@ -400,10 +538,10 @@ class WatchPartySession @Inject constructor(
                 if (role == PartyRole.HOST) return
                 val updated = current.copy(
                     members = current.members.map { if (it.id == targetId) it.copy(role = role) else it },
-                    updatedAt = now(),
+                    updatedAt = System.currentTimeMillis(),
                 )
                 _room.value = updated
-                broadcastState()
+                publishRoomState()
             }
         }
     }
@@ -412,24 +550,25 @@ class WatchPartySession @Inject constructor(
         val id = data.optString("id")
         if (id.isBlank()) return
         val existing = current.members.firstOrNull { it.id == id }
-        if (existing == null && (current.status != PartyStatus.LOBBY || current.members.size >= current.capacity)) {
-            broadcastState()
-            return
+        if (existing == null) {
+            if (current.status != PartyStatus.LOBBY) {
+                rejectJoin(id, "A sala já foi iniciada.")
+                return
+            }
+            if (current.members.size >= current.capacity) {
+                rejectJoin(id, "A sala está cheia.")
+                return
+            }
         }
         val name = data.optString("name").ifBlank { "Convidado" }
         val members = if (existing != null) {
             current.members.map { if (it.id == id) it.copy(name = name) else it }
         } else {
-            current.members + PartyMember(
-                id = id,
-                name = name,
-                role = PartyRole.SPECTATOR,
-                joinedAt = now(),
-            )
+            current.members + PartyMember(id, name, PartyRole.SPECTATOR, System.currentTimeMillis())
         }
-        val updated = current.copy(members = members, updatedAt = now())
+        val updated = current.copy(members = members, updatedAt = System.currentTimeMillis())
         _room.value = updated
-        broadcastState()
+        publishRoomState()
     }
 
     private fun updatedPlaying(room: PartyRoomState): Boolean =
@@ -457,12 +596,12 @@ class WatchPartySession @Inject constructor(
             currentIndex = 0,
             positionMs = start,
             isPlaying = true,
-            positionUpdatedAt = now(),
-            updatedAt = now(),
+            positionUpdatedAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
         )
         _room.value = updated
         partyPlaybackActive = true
-        broadcastState()
+        publishRoomState()
         broadcastPlay(updated)
         emitPlaybackRequest(updated, force = true)
     }
@@ -472,24 +611,23 @@ class WatchPartySession @Inject constructor(
         if (!isHost) return
         val current = _room.value ?: return
         if (current.status == PartyStatus.ENDED) return
-        val finished = current.currentItem ?: return
         val nextIndex = current.currentIndex + 1
         if (nextIndex >= current.queue.size) {
             val ended = current.copy(
                 status = PartyStatus.ENDED,
                 isPlaying = false,
                 positionMs = 0L,
-                positionUpdatedAt = now(),
-                updatedAt = now(),
+                positionUpdatedAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
             )
             _room.value = ended
             partyPlaybackActive = false
-            broadcastState()
-            broadcast("sync", JSONObject().apply {
+            publishRoomState()
+            sendEvent("sync", JSONObject().apply {
                 put("index", ended.currentIndex)
                 put("positionMs", 0L)
                 put("playing", false)
-                put("at", now())
+                put("at", System.currentTimeMillis())
                 put("ended", true)
             })
             return
@@ -501,19 +639,19 @@ class WatchPartySession @Inject constructor(
             currentIndex = nextIndex,
             positionMs = start,
             isPlaying = true,
-            positionUpdatedAt = now(),
-            updatedAt = now(),
+            positionUpdatedAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
         )
         _room.value = updated
         partyPlaybackActive = true
         lastRequestedKey = null
-        broadcastState()
+        publishRoomState()
         broadcastPlay(updated)
         emitPlaybackRequest(updated, force = true)
     }
 
     private fun broadcastPlay(room: PartyRoomState) {
-        broadcast("play", JSONObject().apply {
+        sendEvent("play", JSONObject().apply {
             put("index", room.currentIndex)
             put("positionMs", room.positionMs)
             put("at", room.positionUpdatedAt)
@@ -527,13 +665,13 @@ class WatchPartySession @Inject constructor(
         if (current.kind == PartyKind.SOLO && current.queue.isNotEmpty()) return
         if (isHost) {
             if (current.status != PartyStatus.LOBBY) return
-            val updated = current.copy(queue = current.queue + item.copy(addedBy = displayName), updatedAt = now())
+            val updated = current.copy(queue = current.queue + item.copy(addedBy = displayName), updatedAt = System.currentTimeMillis())
             _room.value = updated
-            broadcastState()
+            publishRoomState()
         } else {
-            broadcast("add_item", JSONObject().apply {
+            sendEvent("add_item", JSONObject().apply {
                 put("memberId", memberId)
-                put("item", itemToJson(item))
+                put("item", JSONObject(gson.toJson(item)))
             })
         }
     }
@@ -542,11 +680,11 @@ class WatchPartySession @Inject constructor(
         val current = _room.value ?: return
         if (current.status != PartyStatus.LOBBY) return
         if (isHost) {
-            val updated = current.copy(queue = current.queue.filterNot { it.key == key }, updatedAt = now())
+            val updated = current.copy(queue = current.queue.filterNot { it.key == key }, updatedAt = System.currentTimeMillis())
             _room.value = updated
-            broadcastState()
+            publishRoomState()
         } else {
-            broadcast("remove_item", JSONObject().apply {
+            sendEvent("remove_item", JSONObject().apply {
                 put("memberId", memberId)
                 put("key", key)
             })
@@ -559,10 +697,10 @@ class WatchPartySession @Inject constructor(
         if (role == PartyRole.HOST) return
         val updated = current.copy(
             members = current.members.map { if (it.id == targetId) it.copy(role = role) else it },
-            updatedAt = now(),
+            updatedAt = System.currentTimeMillis(),
         )
         _room.value = updated
-        broadcastState()
+        publishRoomState()
     }
 
     /** Host-only periodic playback state publication. */
@@ -572,19 +710,19 @@ class WatchPartySession @Inject constructor(
         if (current.status != PartyStatus.PLAYING && current.status != PartyStatus.PAUSED) return
         val item = current.currentItem ?: return
         savePositionMs(item.key, positionMs, durationMs)
-        val nowMs = now()
+        val now = System.currentTimeMillis()
         val updated = current.copy(
             positionMs = positionMs,
             isPlaying = playing,
-            positionUpdatedAt = nowMs,
-            updatedAt = nowMs,
+            positionUpdatedAt = now,
+            updatedAt = now,
         )
         _room.value = updated
-        broadcast("sync", JSONObject().apply {
+        sendEvent("sync", JSONObject().apply {
             put("index", current.currentIndex)
             put("positionMs", positionMs)
             put("playing", playing)
-            put("at", nowMs)
+            put("at", now)
             put("ended", false)
         })
     }
@@ -594,47 +732,69 @@ class WatchPartySession @Inject constructor(
         if (!isHost) return
         val current = _room.value ?: return
         if (!updatedPlaying(current)) return
+        val now = System.currentTimeMillis()
         val updated = current.copy(
             status = if (playing) PartyStatus.PLAYING else PartyStatus.PAUSED,
             isPlaying = playing,
-            positionUpdatedAt = now(),
-            updatedAt = now(),
+            positionUpdatedAt = now,
+            updatedAt = now,
         )
         _room.value = updated
-        broadcastState()
-        broadcast("sync", JSONObject().apply {
+        publishRoomState()
+        sendEvent("sync", JSONObject().apply {
             put("index", current.currentIndex)
             put("positionMs", current.positionMs)
             put("playing", playing)
-            put("at", now())
+            put("at", now)
             put("ended", false)
         })
     }
 
     // ---- Guest side -----------------------------------------------------------------------
 
+    private fun sendHello() {
+        val hello = JSONObject().apply {
+            put("id", memberId)
+            put("name", displayName)
+        }
+        scope.launch {
+            sendEvent("hello", hello)
+            var attempts = 1
+            while (attempts < 6 && joined && !isHost && _room.value == null && isActive) {
+                delay(1_500L)
+                sendEvent("hello", hello)
+                attempts++
+            }
+        }
+    }
+
+    private fun startJoinTimeout() {
+        if (isHost) return
+        joinTimeoutJob?.cancel()
+        joinTimeoutJob = scope.launch {
+            delay(JOIN_TIMEOUT_MS)
+            if (!isHost && _room.value == null) {
+                _error.value = "Sala não encontrada, cheia ou já encerrada."
+                _connection.value = PartyConnection.ERROR
+                manualClose = true
+                closeSocket()
+            }
+        }
+    }
+
+    private fun finishHostEnded(message: String) {
+        _room.value = null
+        partyPlaybackActive = false
+        _connection.value = PartyConnection.IDLE
+        _error.value = message
+        _playbackRequest.value = null
+        lastRequestedKey = null
+        manualClose = true
+        closeSocket()
+    }
+
     private fun handleGuestEvent(event: String, data: JSONObject) {
         when (event) {
-            "state" -> {
-                val roomJson = data.optString("room")
-                val parsed = runCatching { gson.fromJson(roomJson, PartyRoomState::class.java) }.getOrNull() ?: return
-                if (parsed.members.none { it.id == memberId }) {
-                    _room.value = null
-                    _error.value = if (parsed.members.size >= parsed.capacity) {
-                        "A sala está cheia."
-                    } else {
-                        "Não foi possível entrar nesta sala."
-                    }
-                    manualClose = true
-                    closeSocket()
-                    _connection.value = PartyConnection.IDLE
-                    return
-                }
-                _room.value = parsed
-                partyPlaybackActive = parsed.status == PartyStatus.PLAYING || parsed.status == PartyStatus.PAUSED
-                _error.value = null
-                maybeRequestPlayback(parsed, force = false)
-            }
             "play" -> {
                 val current = _room.value ?: return
                 val status = runCatching { PartyStatus.valueOf(data.optString("status")) }.getOrDefault(PartyStatus.PLAYING)
@@ -642,9 +802,9 @@ class WatchPartySession @Inject constructor(
                     status = status,
                     currentIndex = data.optInt("index", current.currentIndex),
                     positionMs = data.optLong("positionMs", 0L),
-                    positionUpdatedAt = now(),
+                    positionUpdatedAt = System.currentTimeMillis(),
                     isPlaying = data.optBoolean("playing", true),
-                    updatedAt = now(),
+                    updatedAt = System.currentTimeMillis(),
                 )
                 _room.value = updated
                 partyPlaybackActive = true
@@ -655,29 +815,32 @@ class WatchPartySession @Inject constructor(
                 val ended = data.optBoolean("ended", false)
                 val index = data.optInt("index", current.currentIndex)
                 val position = data.optLong("positionMs", current.positionMs)
+                val playing = data.optBoolean("playing", current.isPlaying)
                 val updated = current.copy(
                     currentIndex = index,
                     positionMs = position,
-                    positionUpdatedAt = now(),
-                    isPlaying = !ended && data.optBoolean("playing", current.isPlaying),
-                    status = if (ended) PartyStatus.ENDED else current.status,
-                    updatedAt = now(),
+                    positionUpdatedAt = System.currentTimeMillis(),
+                    isPlaying = !ended && playing,
+                    status = when {
+                        ended -> PartyStatus.ENDED
+                        current.status == PartyStatus.PLAYING || current.status == PartyStatus.PAUSED ->
+                            if (playing) PartyStatus.PLAYING else PartyStatus.PAUSED
+                        else -> current.status
+                    },
+                    updatedAt = System.currentTimeMillis(),
                 )
                 _room.value = updated
                 partyPlaybackActive = !ended
                 val item = updated.currentItem
                 if (item != null) savePositionMs(item.key, position)
             }
-            "ended" -> {
-                _room.value = null
-                partyPlaybackActive = false
-                _connection.value = PartyConnection.IDLE
-                _error.value = "O anfitrião encerrou a sala."
-                _playbackRequest.value = null
-                lastRequestedKey = null
-                manualClose = true
-                closeSocket()
+            "rejected" -> {
+                if (data.optString("to") == memberId) {
+                    val reason = data.optString("reason").ifBlank { "Não foi possível entrar na sala." }
+                    finishHostEnded(reason)
+                }
             }
+            "ended" -> finishHostEnded("O anfitrião encerrou a sala.")
         }
     }
 
@@ -685,7 +848,7 @@ class WatchPartySession @Inject constructor(
         val current = _room.value ?: return
         if (!updatedPlaying(current)) return
         emitPlaybackRequest(current, force = true)
-        if (!isHost && joined) broadcast("request_state", JSONObject())
+        if (!isHost && joined) sendEvent("request_state", JSONObject())
     }
 
     private fun maybeRequestPlayback(room: PartyRoomState, force: Boolean) {
@@ -710,17 +873,35 @@ class WatchPartySession @Inject constructor(
         if (_playbackRequest.value?.nonce == nonce) _playbackRequest.value = null
     }
 
-    // ---- JSON helpers ---------------------------------------------------------------------
+    // ---- MQTT packet helpers --------------------------------------------------------------
 
-    private fun itemToJson(item: PartyQueueItem): JSONObject = JSONObject(gson.toJson(item))
+    private fun mqttString(value: String): ByteArray {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        return ByteArray(bytes.size + 2).also {
+            it[0] = ((bytes.size shr 8) and 0xFF).toByte()
+            it[1] = (bytes.size and 0xFF).toByte()
+            System.arraycopy(bytes, 0, it, 2, bytes.size)
+        }
+    }
+
+    private fun mqttPacket(firstByte: Int, body: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(firstByte)
+        var remaining = body.size
+        do {
+            var encoded = remaining % 128
+            remaining /= 128
+            if (remaining > 0) encoded = encoded or 0x80
+            out.write(encoded)
+        } while (remaining > 0)
+        out.write(body)
+        return out.toByteArray()
+    }
 
     private fun parseItem(json: JSONObject): PartyQueueItem? = runCatching {
         gson.fromJson(json.toString(), PartyQueueItem::class.java)
     }.getOrNull()
-
-    private fun now(): Long = System.currentTimeMillis()
 }
-
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
