@@ -1517,6 +1517,8 @@
     <!-- Bottom bar / sidebar entry for the watchlist destination. Separate from
          library_default, which names an unnamed home-server collection. -->
     <string name="nav_library">Biblioteca</string>
+    <string name="nav_social">Social</string>
+    <string name="social_coming_soon">Em breve</string>
     <string name="library_named">Biblioteca %1$s</string>
     <string name="program_no_title">Sem título</string>
     <string name="program_unknown">Programa desconhecido</string>

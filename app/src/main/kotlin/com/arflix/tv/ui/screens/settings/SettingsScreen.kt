@@ -1643,6 +1643,7 @@ fun SettingsScreen(
                                             SidebarItem.WATCHLIST -> onNavigateToWatchlist()
                                             SidebarItem.NEWS -> com.arflix.tv.ui.components.NewsNavigation.open()
                                             SidebarItem.MUSIC -> com.arflix.tv.ui.components.MusicNavigation.open()
+                                            SidebarItem.SOCIAL -> com.arflix.tv.ui.components.SocialNavigation.open()
                                             SidebarItem.SETTINGS -> { /* Already here */ }
                                             null -> Unit
                                         }

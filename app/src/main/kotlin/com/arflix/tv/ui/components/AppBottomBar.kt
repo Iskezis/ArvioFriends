@@ -40,12 +40,14 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Newspaper
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -209,6 +211,7 @@ internal fun shouldShowBottomBar(
         route == "tv" -> true
         route == Screen.News.route -> true
         route == Screen.Music.route -> true
+        route == Screen.Social.route -> true
         route == "settings" -> true
         else -> false
     }
@@ -232,6 +235,7 @@ val bottomBarItems = listOf(
     BottomBarItem(R.string.nav_library, Icons.Default.Bookmark, "watchlist", Icons.Outlined.BookmarkBorder),
     BottomBarItem(R.string.topbar_tv, Icons.Default.LiveTv, "tv", Icons.Outlined.LiveTv),
     BottomBarItem(R.string.nav_music, Icons.Default.LibraryMusic, "music", Icons.Outlined.LibraryMusic),
+    BottomBarItem(R.string.nav_social, Icons.Default.People, "social", Icons.Outlined.People),
 )
 
 /** The tab switch a phone tab follows: Music has its own, apart from the TV one ("music"). */

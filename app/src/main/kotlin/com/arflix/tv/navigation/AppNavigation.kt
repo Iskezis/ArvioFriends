@@ -60,6 +60,7 @@ import com.arflix.tv.ui.screens.watchlist.WatchlistScreen
 import com.arflix.tv.ui.screens.news.NewsScreen
 import com.arflix.tv.ui.screens.music.MusicScreen
 import com.arflix.tv.ui.screens.music.TvMusicScreen
+import com.arflix.tv.ui.screens.social.SocialScreen
 import com.arflix.tv.ui.screens.watchlist.calendar.ReleaseCalendarViewModel
 import com.arflix.tv.ui.screens.home.HOME_COMING_UP_ROW_ID
 import com.arflix.tv.ui.screens.profile.ProfileSelectionScreen
@@ -99,6 +100,7 @@ sealed class Screen(val route: String) {
     data object Watchlist : Screen("watchlist")
     data object News : Screen("news")
     data object Music : Screen("music")
+    data object Social : Screen("social")
     data object CollectionDetails : Screen(
         "collections/{catalogId}?serviceRow={serviceRow}&serviceFilter={serviceFilter}"
     ) {
@@ -286,6 +288,7 @@ fun AppNavigation(
             navigateTopLevel(Screen.Music.route)
         }
     }
+    SideEffect { com.arflix.tv.ui.components.SocialNavigation.open = { navigateTopLevel(Screen.Social.route) } }
 
     val navigateHome: () -> Unit = {
         // Pop back to the EXISTING Home entry rather than replacing it.
@@ -496,6 +499,25 @@ fun AppNavigation(
                         onBack = { navigateHome() },
                     )
                 }
+            }
+        }
+
+        // Social screen (placeholder until the feature arrives)
+        composable(Screen.Social.route) {
+            NavigationRailScreen(navigationRailInset, bottomInset = navigationRailBottomInset) {
+                SocialScreen(
+                    currentProfile = currentProfile,
+                    onNavigateToHome = { navigateHome() },
+                    onNavigateToSearch = { navigateTopLevel(Screen.Search.route) },
+                    onNavigateToWatchlist = { navigateTopLevel(Screen.Watchlist.route) },
+                    onNavigateToTv = { navigateTopLevel(Screen.Tv.createRoute()) },
+                    onNavigateToSettings = { navigateTopLevel(Screen.Settings.route) },
+                    onSwitchProfile = {
+                        onSwitchProfile()
+                        navController.navigateToProfileSelection()
+                    },
+                    onBack = { navigateHome() }
+                )
             }
         }
 
@@ -1004,7 +1026,7 @@ fun AppNavigation(
 }
 
 /** The tab destinations; moving between them is a crossfade, never a zoom. */
-private val TopLevelRoutes = setOf("home", "search", "watchlist", "tv", "music", "news", "settings", "profile_selection", "player", "login")
+private val TopLevelRoutes = setOf("home", "search", "watchlist", "tv", "music", "news", "social", "settings", "profile_selection", "player", "login")
 
 internal fun isTopLevelRoute(route: String?): Boolean =
     route == null || route.substringBefore('?').substringBefore('/') in TopLevelRoutes

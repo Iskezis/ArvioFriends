@@ -290,6 +290,7 @@ fun TvMusicScreen(
                                 SidebarItem.NEWS -> com.arflix.tv.ui.components.NewsNavigation.open()
                                 SidebarItem.SETTINGS -> onNavigateToSettings()
                                 SidebarItem.MUSIC -> enterContent()
+                                SidebarItem.SOCIAL -> com.arflix.tv.ui.components.SocialNavigation.open()
                                 null -> onSwitchProfile()
                             }; true
                         }

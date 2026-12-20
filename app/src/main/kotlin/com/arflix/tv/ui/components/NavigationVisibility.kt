@@ -31,6 +31,11 @@ object MusicNavigation {
     var open: () -> Unit = {}
 }
 
+/** Opens the Social tab from a TV top bar, like [NewsNavigation]. */
+object SocialNavigation {
+    var open: () -> Unit = {}
+}
+
 /** Brings the phone tab bar back after it slid away on scroll, e.g. when a page switches tab. */
 object MobileTabBar {
     var reveal: () -> Unit = {}
@@ -62,6 +67,7 @@ fun SidebarItem.navigationSection(): String = when (this) {
     SidebarItem.TV -> "tv"
     SidebarItem.NEWS -> "news"
     SidebarItem.MUSIC -> "music"
+    SidebarItem.SOCIAL -> "social"
     SidebarItem.SETTINGS -> "settings"
 }
 

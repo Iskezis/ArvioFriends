@@ -164,6 +164,7 @@ fun NewsScreen(
                                 SidebarItem.SETTINGS -> onNavigateToSettings()
                                 SidebarItem.NEWS -> runCatching { firstChip.requestFocus() }
                                 SidebarItem.MUSIC -> com.arflix.tv.ui.components.MusicNavigation.open()
+                                SidebarItem.SOCIAL -> com.arflix.tv.ui.components.SocialNavigation.open()
                                 null -> onSwitchProfile()
                             }; true
                         }

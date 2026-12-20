@@ -2019,6 +2019,8 @@
     <!-- Bottom bar / sidebar entry for the watchlist destination. Separate from
          library_default, which names an unnamed home-server collection. -->
     <string name="nav_library">Library</string>
+    <string name="nav_social">Social</string>
+    <string name="social_coming_soon">Coming Soon</string>
     <string name="library_named">Library %1$s</string>
     <string name="program_no_title">No Title</string>
     <string name="program_unknown">Unknown program</string>

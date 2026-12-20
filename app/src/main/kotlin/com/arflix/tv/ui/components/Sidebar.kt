@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Newspaper
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ enum class SidebarItem(val icon: ImageVector, @StringRes val labelRes: Int) {
     TV(Icons.Outlined.LiveTv, R.string.tv_shows),
     NEWS(Icons.Outlined.Newspaper, R.string.nav_news),
     MUSIC(Icons.Outlined.LibraryMusic, R.string.nav_music),
+    SOCIAL(Icons.Outlined.People, R.string.nav_social),
     SETTINGS(Icons.Outlined.Settings, R.string.settings)
 }
 
