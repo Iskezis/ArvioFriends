@@ -43,6 +43,8 @@ class WatchPartySession @Inject constructor(
         private const val HEARTBEAT_MS = 25_000L
         private const val RECONNECT_DELAY_MS = 3_000L
         private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        /** True while a party player is the source of truth; disables the app's own auto-next. */
+        @Volatile var partyPlaybackActive: Boolean = false
         fun isValidCode(code: String): Boolean =
             code.length == 6 && code.all { it in 'A'..'Z' || it in '0'..'9' }
     }
@@ -147,6 +149,7 @@ class WatchPartySession @Inject constructor(
         _connection.value = PartyConnection.IDLE
         _playbackRequest.value = null
         lastRequestedKey = null
+        partyPlaybackActive = false
         isHost = false
         code = ""
         topic = ""
@@ -458,6 +461,7 @@ class WatchPartySession @Inject constructor(
             updatedAt = now(),
         )
         _room.value = updated
+        partyPlaybackActive = true
         broadcastState()
         broadcastPlay(updated)
         emitPlaybackRequest(updated, force = true)
@@ -479,6 +483,7 @@ class WatchPartySession @Inject constructor(
                 updatedAt = now(),
             )
             _room.value = ended
+            partyPlaybackActive = false
             broadcastState()
             broadcast("sync", JSONObject().apply {
                 put("index", ended.currentIndex)
@@ -500,6 +505,7 @@ class WatchPartySession @Inject constructor(
             updatedAt = now(),
         )
         _room.value = updated
+        partyPlaybackActive = true
         lastRequestedKey = null
         broadcastState()
         broadcastPlay(updated)
@@ -518,6 +524,7 @@ class WatchPartySession @Inject constructor(
 
     fun addQueueItem(item: PartyQueueItem) {
         val current = _room.value ?: return
+        if (current.kind == PartyKind.SOLO && current.queue.isNotEmpty()) return
         if (isHost) {
             if (current.status != PartyStatus.LOBBY) return
             val updated = current.copy(queue = current.queue + item.copy(addedBy = displayName), updatedAt = now())
@@ -624,6 +631,7 @@ class WatchPartySession @Inject constructor(
                     return
                 }
                 _room.value = parsed
+                partyPlaybackActive = parsed.status == PartyStatus.PLAYING || parsed.status == PartyStatus.PAUSED
                 _error.value = null
                 maybeRequestPlayback(parsed, force = false)
             }
@@ -639,6 +647,7 @@ class WatchPartySession @Inject constructor(
                     updatedAt = now(),
                 )
                 _room.value = updated
+                partyPlaybackActive = true
                 maybeRequestPlayback(updated, force = false)
             }
             "sync" -> {
@@ -655,11 +664,13 @@ class WatchPartySession @Inject constructor(
                     updatedAt = now(),
                 )
                 _room.value = updated
+                partyPlaybackActive = !ended
                 val item = updated.currentItem
                 if (item != null) savePositionMs(item.key, position)
             }
             "ended" -> {
                 _room.value = null
+                partyPlaybackActive = false
                 _connection.value = PartyConnection.IDLE
                 _error.value = "O anfitrião encerrou a sala."
                 _playbackRequest.value = null

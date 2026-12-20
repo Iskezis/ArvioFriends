@@ -62,7 +62,7 @@ fun WatchPartyPlayerBridge(
                     }
                 }
             }
-            delay(2_000L)
+            delay(1_000L)
         }
     }
 

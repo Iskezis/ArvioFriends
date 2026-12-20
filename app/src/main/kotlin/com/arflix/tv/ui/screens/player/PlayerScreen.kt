@@ -2589,9 +2589,9 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
         blocked = exitTransition.isExiting || nextEpisodeTransitionInProgress ||
             showNextEpisodePrompt || showSourceMenu || showSubtitleMenu || showSubtitleSettings || uiState.error != null ||
             !playingCheckedRealSource(),
-        waitingForNextEpisode = uiState.autoPlayNext && playbackEpisodeKey != null &&
+        waitingForNextEpisode = uiState.autoPlayNext && !com.arflix.tv.ui.screens.social.WatchPartySession.partyPlaybackActive && playbackEpisodeKey != null &&
             (nextEpisodeAirDateSource != playbackEpisodeKey || nextEpisodeAirDateResolution == NextEpisodeAirDateResolution.Pending),
-        offerNextEpisode = uiState.autoPlayNext && playbackEpisodeKey != null && nextEpisodeIdentity != null &&
+        offerNextEpisode = uiState.autoPlayNext && !com.arflix.tv.ui.screens.social.WatchPartySession.partyPlaybackActive && playbackEpisodeKey != null && nextEpisodeIdentity != null &&
             nextEpisodeAirDateResolution == NextEpisodeAirDateResolution.Allowed,
         onNextEpisode = {
             val next = nextEpisodeIdentity

@@ -583,7 +583,8 @@ private fun RoomPane(
     }
 
     val me = room.members.firstOrNull { it.id == myId }
-    val canEditQueue = isHost || (room.kind == PartyKind.MARATHON && me?.role == PartyRole.DIRECTOR)
+    val canEditQueue = room.kind == PartyKind.MARATHON &&
+        (isHost || me?.role == PartyRole.DIRECTOR)
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
