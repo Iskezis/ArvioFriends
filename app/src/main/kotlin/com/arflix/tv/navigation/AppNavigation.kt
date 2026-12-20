@@ -8,6 +8,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.android.EntryPointAccessors
+import com.arflix.tv.ui.screens.social.WatchPartyEntryPoint
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -289,6 +293,32 @@ fun AppNavigation(
         }
     }
     SideEffect { com.arflix.tv.ui.components.SocialNavigation.open = { navigateTopLevel(Screen.Social.route) } }
+
+    val appContext = LocalContext.current
+    val watchPartySession = remember(appContext) {
+        EntryPointAccessors.fromApplication(appContext.applicationContext, WatchPartyEntryPoint::class.java).watchPartySession()
+    }
+    val partyRequest by watchPartySession.playbackRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(partyRequest?.nonce) {
+        val request = partyRequest ?: return@LaunchedEffect
+        val item = request.item
+        val route = Screen.Player.createRoute(
+            mediaType = item.mediaType,
+            mediaId = item.mediaId,
+            seasonNumber = item.season,
+            episodeNumber = item.episode,
+            startPositionMs = request.positionMs,
+        )
+        if (navController.currentDestination?.route == Screen.Player.route) {
+            navController.navigate(route) {
+                popUpTo(Screen.Player.route) { inclusive = true }
+                launchSingleTop = true
+            }
+        } else {
+            navController.navigate(route)
+        }
+        watchPartySession.consumePlaybackRequest(request.nonce)
+    }
 
     val navigateHome: () -> Unit = {
         // Pop back to the EXISTING Home entry rather than replacing it.

@@ -2926,6 +2926,16 @@ class MediaRepository @Inject constructor(
         return item
     }
 
+    /** Regular season numbers for a series (specials season 0 are skipped). */
+    suspend fun getTvSeasonNumbers(tvId: Int): List<Int> {
+        if (tvId < 0 && addonNative.isNative(tvId)) return listOf(1)
+        return tmdbApi.getTvDetails(tvId, apiKey, language = contentLanguage).seasons
+            .map { it.seasonNumber }
+            .filter { it > 0 }
+            .distinct()
+            .sorted()
+    }
+
     /**
      * Lightweight calls for LauncherContinueWatchingRepository to avoid heavy IMDb rating/caching tasks.
      */

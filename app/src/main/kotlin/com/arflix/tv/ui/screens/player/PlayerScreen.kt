@@ -2134,6 +2134,15 @@ private fun PlayerScreenContent(args: PlayerScreenArgs, viewModel: PlayerViewMod
             }
     }
 
+    com.arflix.tv.ui.screens.social.WatchPartyPlayerBridge(
+        exoPlayer = exoPlayer,
+        isPlaying = isPlaying,
+        mediaType = args.mediaType,
+        mediaId = args.mediaId,
+        seasonNumber = args.seasonNumber,
+        episodeNumber = args.episodeNumber,
+    )
+
     // Previews are made off the main player: a separate low-priority process decodes one keyframe
     // at a time, and background preparation pauses on a thin buffer or dropped frames.
     val seekThumbnailsEnabled = uiState.seekThumbnailsEnabled
